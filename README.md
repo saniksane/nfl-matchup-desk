@@ -12,4 +12,4 @@ The first visitor after a cold start may have to wait for the public data feeds 
 
 For a local preview, run `python -m streamlit run public_app.py`.
 
-For routine releases, edit and test the shared source in the Windows workspace, then publish the code-only export to the app's existing `streamlit-public` branch. Streamlit Cloud reads that branch directly. The mini PC is a separate local installation and can be updated independently if needed. [Cloud update behavior](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app#update-your-app)
+For routine releases, edit and test the shared source in the Windows workspace, then publish the code-only export to the branch configured in Streamlit Cloud. The deployment setup for [nflbet.streamlit.app](https://nflbet.streamlit.app/) used `codex/public-dashboard` with `public_app.py`. Check the app's GitHub settings if the deployment moves. The mini PC has a separate installation. [Cloud update behavior](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app#update-your-app)
