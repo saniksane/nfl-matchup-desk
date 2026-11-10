@@ -27,7 +27,10 @@ def install_styles():
     .st-key-destination label:has(input:checked) {background:#173d36;border-color:#438b79;}
     .desk-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;}
     .desk-player-summary {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;}
+    .desk-player-summary.four {grid-template-columns:repeat(4,minmax(0,1fr));}
     .desk-player-summary .desk-label {letter-spacing:normal;}
+    .desk-form {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr));gap:8px;}
+    .desk-form-row {padding:.45rem .65rem;border:1px solid #343a46;border-radius:6px;font-size:.9rem;}
     .desk-log {width:100%;border-collapse:collapse;font-size:.88rem;font-variant-numeric:tabular-nums;}
     .desk-log th,.desk-log td {padding:.55rem .45rem;text-align:right;border-bottom:1px solid #34455c;}
     .desk-log th {color:#c6d8eb;background:#18263a;}
@@ -61,6 +64,7 @@ def install_styles():
         .block-container h1 {font-size:1.75rem;}
         .block-container h2 {font-size:1.25rem;}
         .desk-player-summary .desk-card {padding:9px 8px;}
+        .desk-player-summary.four {grid-template-columns:repeat(2,minmax(0,1fr));}
         .desk-log {font-size:.78rem;}
         .desk-log th,.desk-log td {padding:.45rem .22rem;}
         .desk-team-log :is(th,td) {padding:.24rem .28rem;}
@@ -83,7 +87,8 @@ def rank_cell(team, unit, row, baseline=float("nan")):
         edge = (baseline - row.epa) if defense else (row.epa - baseline)
         comparison = "Near league avg." if abs(edge) < .005 else f"{abs(edge):.2f} {'better' if edge > 0 else 'worse'} than avg."
         label = "EPA allowed" if defense else "EPA"
-        epa = f'<div class="desk-detail" title="League mean {baseline:+.2f} per play">{label}: {row.epa:+.2f} · {comparison}</div>'
+        shown = f"{row.epa:+.2f}" if round(row.epa, 2) else "0.00"
+        epa = f'<div class="desk-detail" title="League mean {baseline:+.2f} per play">{label}: {shown} · {comparison}</div>'
     return f'<div><div class="desk-label">{escape(team)} {unit}</div><div class="desk-rank">{rank}</div><div class="desk-detail">{detail}</div>{epa}</div>'
 
 
@@ -140,13 +145,15 @@ def injury_cards(rows):
     st.html('<div class="injury-grid">' + "".join(cards) + "</div>")
 
 
-def unit_context(stats, team):
+def unit_context(stats, team, complete):
     for r in stats[stats.team.eq(team)].itertuples():
-        note = disagreement(r)
+        ranked = complete and stats[stats.unit.eq(r.unit) & stats.type.eq(r.type)].team.nunique() == 32
+        note = disagreement(r) if ranked else None
         st.markdown(f"**{team} {r.type} {r.unit}**")
-        st.caption(f"EPA standing {r.epa_percentile:.0f} · consistency standing {r.success_percentile:.0f} (league percentiles)")
+        if ranked:
+            st.caption(f"EPA rank #{int(r.epa_rank)} · Success rate rank #{int(r.success_rank)}")
         if note:
-            st.info(note)
+            st.write(note)
         explosive = f"{r.explosive_rate:.1%}" if pd.notna(r.explosive_rate) else "Unavailable"
         suffix = "allowed" if r.unit == "defense" else "produced"
         st.write(f"Explosive plays {suffix}: **{explosive}**")

@@ -139,7 +139,9 @@ def parse_injuries(html):
 
 
 def fetch_injuries():
-    return parse_injuries(get(INJURY_URL).text)
+    response = get(INJURY_URL)
+    captured_at = utcnow().isoformat()
+    return parse_injuries(response.text) | {"captured_at": captured_at}
 
 
 class FeedService:

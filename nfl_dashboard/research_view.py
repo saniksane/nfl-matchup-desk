@@ -7,7 +7,7 @@ from .tendencies import opportunity, situation_table, situations
 from .visuals import UNIT_LABELS
 
 
-def matchup_insights(comparisons, form, teams, report, season, week, complete):
+def matchup_insights(comparisons, form, teams, complete):
     insights = []
     if complete:
         strong = [row for row in comparisons if row["off"].strength >= 60 and row["def"].strength <= 40
@@ -26,43 +26,75 @@ def matchup_insights(comparisons, form, teams, report, season, week, complete):
                 label = UNIT_LABELS[(row.unit, row.type)].lower()
                 insights.append(f"**{row.team} {label} was {trend} recently** by {abs(row.change):.2f} EPA/play "
                                 f"across {int(row.plays_recent)} plays. This is an observed three-game change.")
-    if report and (report["season"], report["week"]) == (season, week):
-        unavailable = [r for r in report["rows"] if r["team"] in teams and r["designation"].casefold() in {"out", "doubtful"}]
-        if unavailable:
-            names = [f"{r['team']} {r['player']} ({r['designation']})" for r in unavailable[:3]]
-            extra = f" and {len(unavailable) - 3} more" if len(unavailable) > 3 else ""
-            insights.append("**Availability to check.** " + ", ".join(names) + extra + ".")
     if insights:
         st.markdown("#### What stands out")
         for insight in insights:
             st.markdown(f"- {insight}")
 
 
-def recent_panel(form, teams, complete, season_stats):
+def opportunity_summary(plays, teams):
+    if plays.empty:
+        return
+    st.markdown("#### Offensive volume")
+    for col, (team, opponent) in zip(st.columns(2), (teams, teams[::-1])):
+        with col:
+            st.markdown(f"**{team} offense vs. {opponent} defense**")
+            for label, sample in [(f"{team} used", plays[plays.posteam.eq(team)]),
+                                  (f"{opponent} faced", plays[plays.defteam.eq(opponent)])]:
+                volume = opportunity(sample)
+                if volume["Games"]:
+                    st.caption(f"{label} · {volume['Designed runs/game']:.1f} designed runs · "
+                               f"{volume['Dropbacks/game']:.1f} dropbacks per game ({volume['Games']} games)")
+                else:
+                    st.caption(f"{label} · No covered games")
+    st.caption("Season volume before the selected week. Dropbacks include sacks and scrambles.")
+
+
+def form_change(season, recent, unit, games):
+    if pd.isna(recent) or games < 3:
+        return "Fewer than 3 covered games", None
+    delta = (recent - season) * (-1 if unit == "defense" else 1)
+    rounded = round(delta, 2)
+    label = "About the same" if rounded == 0 else ("Better recently" if rounded > 0 else "Worse recently")
+    return label, 0.0 if rounded == 0 else rounded
+
+
+def recent_panel(form, teams, complete, season_stats, ranks_complete=True):
     st.markdown("#### Season vs. last three games")
     chosen = form[form.team.isin(teams)]
     if chosen.empty:
         st.caption("No pre-week efficiency sample available.")
         return
     full_units = season_stats.groupby(["unit", "type"]).team.nunique().eq(32)
-    ranks = season_stats.set_index(["team", "unit", "type"]).strength_rank
+    ranks = season_stats.set_index(["team", "unit", "type"]).epa_rank
     rows = []
-    for r in chosen.itertuples():
-        delta = r.epa_recent - r.epa
-        sign = 1 if r.unit == "offense" else -1
-        change = sign * delta
-        direction = "Better" if change >= .005 else "Worse" if change <= -.005 else "Flat"
-        label = UNIT_LABELS[(r.unit, r.type)]
-        if full_units.get((r.unit, r.type), False):
-            label += f" · #{int(ranks.loc[(r.team, r.unit, r.type)])}"
-        rows.append({"Team": r.team, "Unit": label,
-                     "Season": r.epa, "Last 3": r.epa_recent,
-                     "Recent vs. season": f"{direction} · {abs(change):.2f}" if pd.notna(change) else "—",
-                     "Recent sample": f"{int(r.games_recent)} G / {int(r.plays_recent)} plays" if pd.notna(delta) else "—"})
-    format_epa = st.column_config.NumberColumn(format="%+.2f")
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch",
-                 column_config={"Season": format_epa, "Last 3": format_epa})
-    st.caption("Ranks are for the season. EPA per play measures the change in expected points on each snap. Lower EPA allowed is better on defense. Recent games are part of the season sample.")
+    for col, team in zip(st.columns(len(teams)), teams):
+        with col:
+            st.markdown(f"**{team}**")
+            cards = []
+            for r in chosen[chosen.team.eq(team)].sort_values(["unit", "type"], ascending=[False, True]).itertuples():
+                label = UNIT_LABELS[(r.unit, r.type)]
+                rank = ""
+                if ranks_complete and full_units.get((r.unit, r.type), False):
+                    rank = f" · Season #{int(ranks.loc[(r.team, r.unit, r.type)])}"
+                direction, change = form_change(r.epa, r.epa_recent, r.unit, r.games_recent)
+                sample = f"{int(r.games_recent)} G · {int(r.plays_recent)} plays" if pd.notna(r.games_recent) else "No recent sample"
+                small = " · Small sample" if r.plays_recent < 45 or r.games < 4 else ""
+                shown = "" if change is None else f" · {change:+.2f} EPA/play" if change else " · 0.00 EPA/play"
+                cards.append(f'<section class="desk-form-row"><strong>{label}</strong>{rank}'
+                             f'<br>{direction}{shown}<br><span class="desk-detail">{sample}{small}</span></section>')
+                rows.append({"Team": team, "Unit": label, "Season EPA/play": r.epa,
+                             "Recent EPA/play": r.epa_recent, "Recent games": r.games_recent, "Recent plays": r.plays_recent})
+            if cards:
+                st.html('<div class="desk-form">' + "".join(cards) + "</div>")
+            else:
+                st.caption("No covered season sample.")
+    st.caption("Season ranks use raw EPA. Positive change favors the unit, including lower EPA allowed on defense. "
+               "“About the same” means the change rounds to 0.00 EPA/play. Recent games are part of the season sample.")
+    with st.expander("Raw season and recent values"):
+        format_epa = st.column_config.NumberColumn(format="%+.3f")
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch",
+                     column_config={"Season EPA/play": format_epa, "Recent EPA/play": format_epa})
     if complete:
         adjusted = chosen.dropna(subset=["adjusted_change"])
         if not adjusted.empty:

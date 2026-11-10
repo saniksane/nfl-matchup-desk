@@ -4,9 +4,10 @@ from html import escape
 import pandas as pd
 import streamlit as st
 
-from .game_logs import opportunity_share, prior_opponent_reference, team_game_epa, team_game_log
+from .game_logs import opportunity_leaders, opportunity_share, player_samples, prior_opponent_reference, team_game_epa, team_game_log
 from .availability import player_designation
 from .teams import TEAMS
+from .tendencies import opportunity
 
 
 def display(value, precision=0):
@@ -36,14 +37,22 @@ def coverage(state, label):
 
 def team_log_panel(teams, sides, load_team_box, plays, key):
     st.markdown("#### Team game logs")
-    team = teams[0]
-    if len(teams) > 1:
-        team = st.radio("Game log team", teams, format_func=TEAMS.get, horizontal=True, key=f"{key}_log_team")
-    if not sides.team.eq(team).any():
+    if not sides.team.isin(teams).any():
         st.info("No completed games before this week's cutoff.")
         return
     state, box = load_team_box()
     coverage(state, "Weekly team stats")
+    st.caption("Completed season games before the selected week. Pass yards are net of sacks. "
+               "Positive game EPA favors the team on both sides. A dash means unavailable.")
+    for team in teams:
+        st.markdown(f"**{TEAMS[team]}**")
+        if sides.team.eq(team).any():
+            team_log(team, sides, box, plays, f"{key}_{team}")
+        else:
+            st.caption("No completed games before the cutoff.")
+
+
+def team_log(team, sides, box, plays, key):
     offense = team_game_log(sides, box, team).set_index("game_id")
     defense = team_game_log(sides, box, team, defense=True).set_index("game_id")
     game_epa = team_game_epa(plays, team)
@@ -63,13 +72,11 @@ def team_log_panel(teams, sides, load_team_box, plays, key):
             '<th rowspan="2" scope="col">Game</th><th rowspan="2" scope="col">Result</th>'
             '<th colspan="4" scope="colgroup">Offense</th><th colspan="4" scope="colgroup">Defense</th>'
             '<th colspan="2" scope="colgroup">Expected points added</th></tr><tr>'
-            '<th scope="col">Net pass</th><th scope="col">Rush</th><th scope="col">Total</th><th scope="col">Sacks taken</th>'
-            '<th scope="col">Net pass</th><th scope="col">Rush</th><th scope="col">Total</th><th scope="col">Sacks made</th>'
+            '<th scope="col">Pass</th><th scope="col">Rush</th><th scope="col">Total</th><th scope="col">Sacks taken</th>'
+            '<th scope="col">Pass</th><th scope="col">Rush</th><th scope="col">Total</th><th scope="col">Sacks made</th>'
             '<th scope="col">Offense</th><th scope="col">Defense</th></tr></thead>'
             f'<tbody>{"".join(body)}</tbody></table></div>')
-    st.caption("Completed games through the selected cutoff. Passing yards are net of sacks. "
-               "EPA is summed over eligible plays, with positive values favoring the team on both sides. A dash means unavailable.")
-    with st.expander("Game detail & opponent comparison"):
+    with st.expander(f"{team} game detail & opponent comparison"):
         labels = {gid: game_label(row) for gid, row in offense.iterrows()}
         gid = st.selectbox("Game detail", list(labels), format_func=labels.get, key=f"{key}_detail")
         for column, log, is_defense in zip(st.columns(2), (offense, defense), (False, True)):
@@ -99,7 +106,7 @@ def team_game_detail(sides, box, plays, gid, row, defense):
     average, counts = prior_opponent_reference(sides, box, row.opponent, row.kickoff, defense)
     st.markdown(f"**Against {row.opponent}’s pregame {'production' if defense else 'yards allowed'}**")
     compared = []
-    for name, field in [("Net pass", "net_pass"), ("Rush", "rushing_yards"), ("Total", "total_yards")]:
+    for name, field in [("Pass", "net_pass"), ("Rush", "rushing_yards"), ("Total", "total_yards")]:
         if pd.notna(row[field]) and pd.notna(average[field]):
             delta = row[field] - average[field]
             compared.append((name, display(row[field]), display(average[field], 1), f"{delta:+.1f}", int(counts[field])))
@@ -115,16 +122,18 @@ PLAYER_METRICS = {
     "WR": {"receiving_yards": "Rec yds", "targets": "Targets", "receptions": "Catches", "receiving_tds": "Rec TD"},
     "TE": {"receiving_yards": "Rec yds", "targets": "Targets", "receptions": "Catches", "receiving_tds": "Rec TD"},
 }
+RB_SUMMARY = {"carries": "Carries", "rushing_yards": "Rush yds", "targets": "Targets", "receiving_yards": "Rec yds"}
 
 
-def player_view(state, players, sides, load_team_box, report, season, week):
+def player_view(state, players, sides, load_team_box, report_for, upcoming, stats, plays, complete):
     st.subheader("Player Research")
     coverage(state, "Weekly player stats")
     if players.empty:
         st.info("No recorded offensive player lines before the selected week.")
         return
+    st.session_state["player_team"] = st.session_state.get("player_team_choice", "ARI")
     team = st.selectbox("Player team", list(TEAMS), format_func=TEAMS.get, key="player_team",
-                        index=list(TEAMS).index(st.session_state.get("player_team_choice", "ARI")))
+                        on_change=remember_player_team)
     st.session_state["player_team_choice"] = team
     eligible = players[players.team.eq(team)]
     if eligible.empty:
@@ -134,36 +143,61 @@ def player_view(state, players, sides, load_team_box, report, season, week):
     latest = eligible.drop_duplicates("player_id").set_index("player_id")
     labels = {pid: f"{r.player_display_name if pd.notna(r.player_display_name) else pid} · {r.position_group}"
               for pid, r in latest.iterrows()}
-    pid = st.selectbox("Offensive player", list(workload.index), format_func=labels.get, key=f"player_{team}")
+    chosen = st.session_state.get(f"player_choice_{team}")
+    widget = f"player_{team}"
+    st.session_state[widget] = chosen if chosen in labels else workload.index[0]
+    pid = st.selectbox("Offensive player", list(workload.index), format_func=labels.get, key=widget,
+                       on_change=remember_player, args=(team,))
     player = eligible[eligible.player_id.eq(pid)]
     profile = latest.loc[pid]
     position = profile.position_group
     name = profile.player_display_name
-    designation = player_designation(report, season, week, team, name) if pd.notna(name) else None
+    team_games = sides[sides.team.eq(team)]
+    recent, recent_team, without_line = player_samples(player, team_games)
+    scheduled = upcoming[upcoming.home_team.eq(team) | upcoming.away_team.eq(team)]
+    game = next(scheduled.itertuples(), None)
+    report = report_for(game) if game else None
+    designation = player_designation(report, game.season, game.week, team, name) if report and pd.notna(name) else None
     name = name if pd.notna(name) else pid
     st.markdown(f"### {name}")
-    sample_label = "game" if len(player) == 1 else "games"
-    st.caption(f"{TEAMS[team]} · {position} · {len(player)} {sample_label} with an offensive stat line" +
+    st.caption(f"{TEAMS[team]} · {position} · Offensive line in {len(player)} of {len(team_games)} season team games" +
                (f" · NFL game designation: {designation}" if designation else ""))
-    if len(player) < 3:
-        st.caption("Small sample. The recent average uses the available games.")
-    recent = player.head(3)
+    weeks = ", ".join(str(int(w)) for w in without_line.week)
+    window = "Last team game" if len(recent_team) == 1 else f"Last {len(recent_team)} team games"
+    st.caption(f"{window} · {len(recent_team) - len(without_line)} with a line" +
+               (f" · No line in week(s) {weeks}. Participation is unknown." if weeks else "."))
+    st.caption("Cards compare season and recent games with a recorded offensive line." +
+               (" The recent sample has fewer than three games." if len(recent) < 3 else ""))
     metrics = PLAYER_METRICS[position]
     efficiency = {"QB": ("completions", "attempts", "Completion rate", True),
                   "RB": ("rushing_yards", "carries", "Yards per carry", False),
                   "WR": ("receptions", "targets", "Catch rate", True),
                   "TE": ("receptions", "targets", "Catch rate", True)}
     numerator, denominator, label, percent = efficiency[position]
-    averages = [(label, [display(sample[field].mean(), 1) for sample in [player, recent]])
-                for field, label in list(metrics.items())[:2]]
-    averages.append((label, [ratio(sample, numerator, denominator, percent) for sample in [player, recent]]))
+    summary = RB_SUMMARY if position == "RB" else dict(list(metrics.items())[:2])
+    averages = [(f"{label} / game", [display(sample[field].mean(skipna=False), 1) for sample in [player, recent]])
+                for field, label in summary.items()]
+    if position != "RB":
+        averages.append((label, [ratio(sample, numerator, denominator, percent) for sample in [player, recent]]))
     cards = []
-    for index, (label, (season_value, recent_value)) in enumerate(averages):
-        unit = " / game" if index < 2 else ""
-        cards.append(f'<section class="desk-card"><div class="desk-label">{label}{unit}</div>'
+    for label, (season_value, recent_value) in averages:
+        cards.append(f'<section class="desk-card"><div class="desk-label">{label}</div>'
                      f'<div class="desk-rank">{season_value}</div>'
-                     f'<div class="desk-detail">Season · Last {len(recent)}: {recent_value}</div></section>')
-    st.html('<div class="desk-player-summary">' + "".join(cards) + "</div>")
+                     f'<div class="desk-detail">Season · Last {len(recent)} with line: {recent_value}</div></section>')
+    layout = " four" if position == "RB" else ""
+    st.html(f'<div class="desk-player-summary{layout}">' + "".join(cards) + "</div>")
+    prior = player.iloc[len(recent):]
+    if len(recent) == 3 and len(prior) >= 3:
+        role_fields = {"QB": ("attempts",), "RB": ("carries", "targets"), "WR": ("targets",), "TE": ("targets",)}
+        changes = []
+        for field in role_fields[position]:
+            if recent[field].notna().all() and prior[field].notna().all():
+                change = round(recent[field].mean() - prior[field].mean(), 1)
+                changes.append(f"{change:+.1f} {field}/game" if change else f"{field} steady")
+        if changes:
+            st.caption("Recent usage vs. earlier games with a line · " + " · ".join(changes))
+    if game:
+        opponent_context(team, position, game, stats, plays, complete)
     st.markdown("#### Player game log")
     if position == "RB":
         if st.radio("Game log stats", ["Rushing", "Receiving"], horizontal=True, key="rb_player_log") == "Receiving":
@@ -183,31 +217,78 @@ def player_view(state, players, sides, load_team_box, report, season, week):
     st.caption("Averages use games with a recorded offensive action for this team. Games without a line are omitted.")
     with st.expander("Usage & efficiency", key="player_usage", on_change="rerun") as panel:
         if panel.open:
-            player_usage(position, player, recent, sides, team, load_team_box)
+            player_usage(position, player, recent, load_team_box)
 
 
-def player_usage(position, player, recent, sides, team, load_team_box):
+def remember_player_team():
+    st.session_state["player_team_choice"] = st.session_state["player_team"]
+
+
+def remember_player(team):
+    st.session_state[f"player_choice_{team}"] = st.session_state[f"player_{team}"]
+
+
+def opponent_context(team, position, game, stats, plays, complete):
+    opponent = game.away_team if team == game.home_team else game.home_team
+    st.markdown(f"#### Upcoming opponent · {TEAMS[opponent]} · Week {game.week}")
+    types = ("rush", "pass") if position == "RB" else ("pass",)
+    volume = opportunity(plays[plays.defteam.eq(opponent)]) if not plays.empty else {}
+    for kind in types:
+        group = stats[stats.unit.eq("defense") & stats.type.eq(kind)]
+        row = group[group.team.eq(opponent)]
+        if row.empty:
+            st.caption(f"No {kind} defense sample before the selected cutoff.")
+            continue
+        row = row.iloc[0]
+        rank = f" #{int(row.epa_rank)}" if complete and len(group) == len(TEAMS) else ""
+        field = "Designed runs/game" if kind == "rush" else "Dropbacks/game"
+        st.write(f"**{kind.title()} defense{rank}** · {row.epa:+.3f} EPA allowed/play · "
+                 f"{volume[field]:.1f} {field.lower()} faced across {volume['Games']} games")
+    st.caption("Defense efficiency and the volume it faced describe different parts of the matchup. Stats use the selected pre-week cutoff.")
+
+
+def opportunity_earners(teams, sides, load_players, open_player):
+    with st.expander("Who gets the carries and targets?", key="opportunity_earners", on_change="rerun") as panel:
+        if not panel.open:
+            return
+        state, players = load_players()
+        coverage(state, "Weekly player stats")
+        for column, team in zip(st.columns(2), teams):
+            with column:
+                team_games = sides[sides.team.eq(team)].head(3)
+                sample = players[players.team.eq(team)]
+                covered = team_games.game_id.isin(sample.game_id).sum()
+                st.markdown(f"**{TEAMS[team]}**")
+                st.caption(f"Recorded totals · {covered} of the last {len(team_games)} team games covered")
+                labels = sample.drop_duplicates("player_id").set_index("player_id").player_display_name
+                for field, leaders in opportunity_leaders(sample, team_games).items():
+                    for pid, total in leaders.items():
+                        name = labels.loc[pid] if pd.notna(labels.loc[pid]) else pid
+                        st.button(f"{name} · {total:.0f} {field}", key=f"earner_{team}_{field}_{pid}",
+                                  on_click=open_player, args=(team, pid))
+                if not covered:
+                    st.caption("No covered player games before this week.")
+
+
+def player_usage(position, player, recent, load_team_box):
     if position == "QB":
         metrics = {"completions": "Completions", "passing_interceptions": "Interceptions",
                    "sacks_suffered": "Sacks taken", "carries": "Rush attempts", "rushing_yards": "Rush yards"}
     elif position == "RB":
-        metrics = {"receptions": "Catches", "targets": "Targets", "receiving_yards": "Receiving yards",
-                   "receiving_tds": "Receiving TD"}
+        metrics = {"receptions": "Catches", "rushing_tds": "Rushing TD", "receiving_tds": "Receiving TD"}
     else:
         metrics = {"targets": "Targets", "receptions": "Catches", "receiving_tds": "Receiving TD"}
-    rows = [(label, display(player[field].mean(), 1), display(recent[field].mean(), 1)) for field, label in metrics.items()]
+    rows = [(label, display(player[field].mean(skipna=False), 1), display(recent[field].mean(skipna=False), 1))
+            for field, label in metrics.items()]
+    if position == "RB":
+        rows.append(("Yards per carry", *[ratio(sample, "rushing_yards", "carries", False) for sample in [player, recent]]))
     if position != "QB":
         state, box = load_team_box()
         coverage(state, "Weekly team stats")
-        field = "carries" if position == "RB" else "targets"
-        shares = [opportunity_share(sample, box, field) for sample in [player, recent]]
-        rows.append(("Team carry share" if field == "carries" else "Team target share",
-                     *[f"{share:.0%}" if share is not None else "—" for share in shares]))
+        for field, label in ([("carries", "Team carry share")] if position == "RB" else []) + [("targets", "Team target share")]:
+            shares = [opportunity_share(sample, box, field) for sample in [player, recent]]
+            rows.append((label, *[f"{share:.0%}" if share is not None else "—" for share in shares]))
     log_table(["Usage", "Season", f"Last {len(recent)}"], rows)
-    missing = sides[sides.team.eq(team) & ~sides.game_id.isin(player.game_id)]
-    if not missing.empty:
-        weeks = ", ".join(str(int(w)) for w in missing.week)
-        st.caption(f"No matching offensive line in team weeks {weeks}. This can include games before joining the team or games without a recorded offensive action.")
     st.caption("Counts are per game with a recorded line. Team shares pool opportunities across those same games.")
 
 

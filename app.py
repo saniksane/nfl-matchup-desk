@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
@@ -8,17 +9,17 @@ from nfl_dashboard.analysis import (
     TORONTO, aggregate, current_week, eligible_plays, football_season,
     prepare_schedule, rest_days, week_cutoff,
 )
-from nfl_dashboard.availability import workload_watch
+from nfl_dashboard.availability import injury_snapshot, key_availability, workload_watch
 from nfl_dashboard.feeds import FeedService, fetch_injuries, fetch_injury_history, fetch_pbp, fetch_schedule, fetch_weekly
 from nfl_dashboard.game_logs import offensive_player_lines, schedule_sides, team_box_scores
-from nfl_dashboard.logs_view import coverage, player_view, team_log_panel
+from nfl_dashboard.logs_view import coverage, opportunity_earners, player_view, team_log_panel
 from nfl_dashboard.odds import american, cache_name, comparison, fetch_odds, game_odds, load_api_key
 from nfl_dashboard.storage import Store
 from nfl_dashboard.teams import TEAMS
 from nfl_dashboard.strength import strengths, diagnostics, matchup_summary
 from nfl_dashboard.tendencies import efficiency_context, recent_comparison
 from nfl_dashboard.rankings_view import rankings_view
-from nfl_dashboard.research_view import matchup_insights, recent_panel, utilization_panel
+from nfl_dashboard.research_view import matchup_insights, opportunity_summary, recent_panel, utilization_panel
 from nfl_dashboard.visuals import injury_cards, install_styles, matchup_cards, sorted_injuries, unit_context
 
 ROOT = Path(__file__).resolve().parent
@@ -83,16 +84,37 @@ def metrics_table(stats, offense, defense, show_ranks=True, show_adjusted=False)
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
 
 
-def injury_panel(state, season, week, teams):
-    report = state["payload"]
+def injury_panel(state, report, timing_note, teams, load_players, load_team_box):
     st.markdown("#### Game availability")
     st.caption("Game designation and practice participation are separate fields. Players without a game designation can still have a listed injury.")
     st.markdown("[Official NFL injury report](https://www.nfl.com/injuries/)")
-    if not report or report["season"] != season or report["week"] != week:
-        st.info("Not checked for this season/week. The available official report covers another week, or no report has been imported.")
+    if not report:
+        st.info(timing_note)
         return
     source_date = report.get("report_date") or "Not provided by source"
-    st.caption(f"Week {week} report · Source date: {source_date} · Fetched {local_time(state['last_success'])}")
+    captured_at = report.get("captured_at") or state["last_success"]
+    st.caption(f"Week {report['week']} report · Source date: {source_date} · Fetched {local_time(captured_at)}")
+    if timing_note:
+        st.caption(timing_note)
+    st.markdown("#### Key availability")
+    concerns = [r for r in report["rows"] if r["team"] in teams
+                and r["designation"].casefold() in {"out", "doubtful", "questionable"}]
+    if concerns:
+        player_state, players = load_players()
+        team_state, box = load_team_box()
+        coverage(player_state, "Weekly player stats")
+        coverage(team_state, "Weekly team stats")
+        key_rows = [(team, *row) for team in teams for row in key_availability(report, players, box, team)]
+        for team, name, position, designation, field, share, games in key_rows:
+            metric = "pass attempts" if field == "attempts" else field
+            st.write(f"**{name} · {team} {position}** · {designation} · {share:.0%} of team {metric} "
+                     f"over {games} recent games with a line")
+        if not key_rows:
+            st.caption("No designated offensive player met the usage and coverage requirements.")
+    else:
+        st.caption("No Out, Doubtful or Questionable designations in the team rows available.")
+    st.caption("QB pass attempts, RB carries and WR/TE targets identify established roles in covered games. "
+               "See the full report for other positions and practice updates.")
     for team in teams:
         st.markdown(f"**{TEAMS[team]}**")
         if team not in report["covered_teams"]:
@@ -100,11 +122,6 @@ def injury_panel(state, season, week, teams):
             continue
         rows = sorted_injuries(r for r in report["rows"] if r["team"] == team)
         if rows:
-            concerns = [r for r in rows if r["designation"].casefold() != "not designated"]
-            if concerns:
-                injury_cards(concerns)
-            else:
-                st.caption("The listed players have no game designation.")
             with st.expander(f"Full report · {team} · {len(rows)} players"):
                 injury_cards(rows)
         else:
@@ -237,19 +254,16 @@ def main(public=False):
     st.caption(f"{season} · Week {week} · Stats through {local_time(cutoff.isoformat())}, before the first kickoff. Week {week} results are excluded.")
     sides = schedule_sides(schedule, cutoff)
 
+    @lru_cache(maxsize=1)
     def load_team_box():
         state = service.refresh(f"weekly_team_{season}", lambda: fetch_weekly("team", season), force=refresh)
         return state, weekly_box_scores(state["payload"] or [], sides)
 
+    @lru_cache(maxsize=1)
     def load_players():
         state = service.refresh(f"weekly_player_{season}", lambda: fetch_weekly("player", season), force=refresh)
         return state, weekly_player_lines(state["payload"] or [], sides)
 
-    if destination == "Player Research":
-        player_state, players = load_players()
-        player_view(player_state, players, sides,
-                    load_team_box, injury_state["payload"], season, week)
-        return
     stats, recent, form, plays = calculate(pbp_state["payload"] or [], schedule_state["payload"], cutoff)
     stats = strengths(stats, basis)
     has_coverage_fields = {"game_end", "two_point_attempt"}.issubset(plays.columns)
@@ -262,6 +276,18 @@ def main(public=False):
     if missing:
         st.warning(f"Play-by-play is missing or incomplete for {len(missing)} completed game(s) before this week. Statistics and ranks are incomplete; refresh after nflverse updates.")
     adjusted = not missing and has_coverage_fields
+
+    def snapshot(game):
+        return injury_snapshot(injury_state, int(game.season), int(game.week),
+                               game.kickoff if game.time_known else pd.NaT, now)
+
+    if destination == "Player Research":
+        st.button("Back to matchup", on_click=back_to_matchup)
+        player_state, players = load_players()
+        upcoming = schedule[~schedule.completed & schedule.time_known & schedule.kickoff.gt(now) & schedule.week.ge(week)]
+        player_view(player_state, players, sides, load_team_box, lambda game: snapshot(game)[0],
+                    upcoming, stats, plays, not missing)
+        return
     if destination == "League Rankings":
         rankings_view(stats, recent, form, plays, schedule, cutoff, basis, adjusted, sides, load_team_box)
         return
@@ -283,6 +309,8 @@ def main(public=False):
         c.metric("Teams with statistics", stats.team.nunique() if not stats.empty else 0)
         if not all_signals:
             st.caption("No clear strong-offense / weaker-defense profiles in the available data. Explore any matchup below.")
+        else:
+            st.caption(f"Showing {min(3, len(all_signals))} of {len(all_signals)} qualifying profiles, ordered by percentile gap.")
         for col, signal in zip(st.columns(min(3, len(all_signals))) if all_signals else [], all_signals[:3]):
             with col.container(border=True):
                 st.caption("PASSING" if signal["type"] == "pass" else "RUSHING")
@@ -308,6 +336,7 @@ def main(public=False):
                                on_change=remember_game)
     game = next(g for g in games.itertuples() if g.game_id == selected_id)
     teams = (game.away_team, game.home_team)
+    report, timing_note = snapshot(game)
     state = "Final" if game.completed else ("Started / awaiting result" if game.kickoff <= now else "Upcoming")
     neutral = getattr(game, "location", "Home") == "Neutral"
     joiner = "vs." if neutral else "at"
@@ -325,21 +354,20 @@ def main(public=False):
         st.caption("Rank 1 is strongest. Cards compare league standing. " +
                    ("Experimental blended display." if basis == "blend" else "Rankings use EPA per play."))
         comparisons = matchup_cards(stats, teams, complete_coverage=not missing, show_adjusted=adjusted)
-        matchup_insights(comparisons, form, teams, injury_state["payload"], season, week, adjusted)
+        opportunity_summary(plays, teams)
+        matchup_insights(comparisons, form, teams, adjusted)
+        opportunity_earners(teams, sides, load_players, open_player_research)
     with logs:
         team_log_panel(teams, sides, load_team_box, plays, "matchup")
     with trends:
-        for code in teams:
-            st.button(f"Research {code} players", key=f"open_players_{code}", on_click=open_player_research, args=(code,))
-        recent_panel(form, teams, adjusted, stats)
-        st.markdown("#### Offensive opportunity")
-        utilization_panel(plays, schedule, cutoff, game, adjusted)
+        recent_panel(form, teams, adjusted, stats, ranks_complete=not missing)
+        with st.expander("Play-calling and historical volume"):
+            utilization_panel(plays, schedule, cutoff, game, adjusted)
+        for col, code in zip(st.columns(2), teams):
+            col.button(f"Research {code} players", key=f"open_players_{code}", on_click=open_player_research, args=(code,))
     with injuries:
-        injury_panel(injury_state, season, week, teams)
-        report = injury_state["payload"]
+        injury_panel(injury_state, report, timing_note, teams, load_players, load_team_box)
         if (game.time_known and game.kickoff > now and not game.completed and report
-                and not injury_state["error"] and "injuries" not in stale
-                and (report["season"], report["week"]) == (season, week)
                 and any(r["team"] in teams and r["designation"].casefold() == "questionable" for r in report["rows"])):
             with st.expander("Workload to monitor", key="workload_watch", on_change="rerun") as panel:
                 if panel.open:
@@ -371,26 +399,38 @@ def main(public=False):
         detail_panel(stats, recent, game, not missing, has_coverage_fields)
 
 
-def open_player_research(team):
+def open_player_research(team, player_id=None):
     st.session_state["player_team_choice"] = team
+    if player_id is not None:
+        st.session_state[f"player_choice_{team}"] = player_id
     st.session_state["destination"] = "Player Research"
 
 
+def back_to_matchup():
+    st.session_state["destination"] = "Matchup Desk"
+
+
 def detail_panel(stats, recent, game, complete, has_coverage_fields):
-    with st.expander("Why EPA and success may disagree"):
-        st.caption("A defense can stop most runs and still allow a few costly gains. "
-                   "Explosive plays gain at least 20 yards on a dropback or 10 on a designed run. "
-                   "The competitive sample uses 20–80% pre-play win probability outside the last two minutes of each half.")
+    with st.expander("Why EPA and success rate can tell different stories"):
+        st.write("EPA measures how much a play changed the offense’s expected scoring value. Success rate is "
+                 "the share of plays with positive EPA. A small gain and a touchdown can each count as one success, "
+                 "but the touchdown can contribute much more EPA.")
+        st.write("A defense can stop most runs yet give up enough on a few long gains to have worse EPA. "
+                 "Lower EPA allowed and a lower opponent success rate are both better. Rank 1 is strongest.")
         left, right = st.columns(2)
         with left:
-            unit_context(stats, game.away_team)
+            unit_context(stats, game.away_team, complete)
         with right:
-            unit_context(stats, game.home_team)
+            unit_context(stats, game.home_team, complete)
+        st.caption("Explosive gains are 20+ yards on a dropback or 10+ on a designed run. Competitive plays "
+                   "use 20–80% pre-play win probability outside the last two minutes of each half.")
     with st.expander("Detailed statistics & recent form"):
         season_tab, recent_tab = st.tabs(["Season baseline", "Last 3 completed games"])
         for tab, frame in [(season_tab, stats), (recent_tab, recent)]:
             with tab:
-                st.caption("Defense values are allowed: lower is better. Rank 1 is best. Adjusted ranks are supporting context from a model that accounts for opponents; recent results are shown without league ranks.")
+                st.caption("Lower raw EPA and success allowed are better on defense. Adjusted effect is a fitted "
+                           "unit contribution relative to the model baseline, in EPA/play. Higher adjusted effect "
+                           "is better on both sides. Recent results have no league ranks.")
                 for off, deff in [(game.away_team, game.home_team), (game.home_team, game.away_team)]:
                     st.markdown(f"**{off} offense → {deff} defense**")
                     metrics_table(frame, off, deff, show_ranks=complete and frame is stats,

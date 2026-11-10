@@ -11,8 +11,11 @@ from .teams import TEAMS
 from .tendencies import opportunity
 from .visuals import UNIT_LABELS, league_epa
 
-RANKING_UNITS = {**UNIT_LABELS, ("offense", "overall"): "Overall offense",
-                 ("defense", "overall"): "Overall defense"}
+RANKING_UNITS = {
+    ("offense", "overall"): "Overall offense", ("defense", "overall"): "Overall defense",
+    ("offense", "pass"): "Pass offense", ("offense", "rush"): "Rush offense",
+    ("defense", "pass"): "Pass defense", ("defense", "rush"): "Rush defense",
+}
 
 
 def league_table(stats, recent, plays, unit, kind, window, adjusted_available):
@@ -92,6 +95,7 @@ def league_rankings_table(stats, recent, plays, schedule, cutoff, basis, adjuste
         unit == "defense" and sort in {epa_col, success_col, "Explosive % allowed"})
     direction = controls[2].radio("Order", ["Default", "Reverse"], horizontal=True)
     ascending = natural_ascending if direction == "Default" else not natural_ascending
+    chart_slot = st.container()
     with st.expander("Choose table columns"):
         shown = st.multiselect("Metrics", [col for col in table if col != "Team"], default=default, key=f"ranking_columns_{unit}_{kind}_{window}")
     if query.strip():
@@ -99,11 +103,11 @@ def league_rankings_table(stats, recent, plays, schedule, cutoff, basis, adjuste
         matches = [name for code, name in TEAMS.items() if search in code.casefold() or search in name.casefold()]
         table = table[table.Team.isin(matches)]
     columns = (["Rank"] if "Rank" in shown else []) + ["Team"] + [c for c in shown if c != "Rank"]
-    configs = {column: st.column_config.NumberColumn(format="%.2f" if "EPA" in column else "%.1f")
+    configs = {column: st.column_config.NumberColumn(format="%.3f" if "EPA" in column else "%.1f")
                for column in shown if column not in {"Rank", "Adjusted rank", "Plays", "Games", "Recent games"}}
     configs["Team"] = st.column_config.TextColumn(width="medium")
     configs["EPA vs avg."] = st.column_config.NumberColumn(
-        format="%+.2f", help="Difference from the play-weighted league mean, oriented so positive favors the unit.")
+        format="%+.3f", help="Difference from the play-weighted league mean, oriented so positive favors the unit.")
     st.dataframe(table.sort_values([sort, "Team"] if sort != "Team" else ["Team"],
                                    ascending=[ascending, True] if sort != "Team" else ascending)[columns],
                  hide_index=True, width="stretch", height=550, column_config=configs)
@@ -112,8 +116,9 @@ def league_rankings_table(stats, recent, plays, schedule, cutoff, basis, adjuste
     group = source[source.unit.eq(unit) & source.type.eq(kind)]
     if not group.empty:
         benchmark = league_epa(group)
-        st.caption(f"{trend} League mean: {benchmark:+.2f} EPA/play. Positive EPA vs avg. favors the unit.")
-    with st.expander("Visual comparison · EPA vs league average"):
+        st.caption(f"{trend} League mean: {benchmark:+.3f} EPA/play. Positive EPA vs avg. favors the unit. "
+                   "Ranks use full precision and exact ties share a rank.")
+    with chart_slot.expander("Chart · How far apart are teams on EPA?"):
         chart = table[["Team", "EPA vs avg."]].dropna().rename(columns={"EPA vs avg.": "epa_gap"})
         if not chart.empty:
             chart["code"] = chart.Team.map({name: code for code, name in TEAMS.items()})

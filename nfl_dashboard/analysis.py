@@ -40,12 +40,14 @@ def current_week(schedule, now=None):
     if schedule.empty:
         return 1
     now = pd.Timestamp(now or datetime.now(TORONTO))
+    upcoming = schedule[~schedule.completed & schedule.kickoff.gt(now)]
+    if not upcoming.empty:
+        return int(upcoming.iloc[0].week)
     underway = schedule[~schedule.completed & schedule.kickoff.le(now)
                         & schedule.kickoff.ge(now - pd.Timedelta(hours=8))]
     if not underway.empty:
         return int(underway.iloc[-1].week)
-    upcoming = schedule[~schedule.completed & schedule.kickoff.ge(now)]
-    return int(upcoming.iloc[0].week if not upcoming.empty else schedule.iloc[-1].week)
+    return int(schedule.iloc[-1].week)
 
 
 def week_cutoff(schedule, week):

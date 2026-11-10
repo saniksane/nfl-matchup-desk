@@ -87,6 +87,21 @@ def offensive_player_lines(records, sides):
                  & frame.opportunities.gt(0)].sort_values("kickoff", ascending=False)
 
 
+def player_samples(player, team_games):
+    """Keep player activity and the team schedule as separate denominators."""
+    recent_games = team_games.head(3)
+    return player.head(3), recent_games, recent_games[~recent_games.game_id.isin(player.game_id)]
+
+
+def opportunity_leaders(players, team_games):
+    recent = players[players.game_id.isin(team_games.head(3).game_id)]
+    leaders = {}
+    for field in ("carries", "targets"):
+        totals = recent.groupby("player_id")[field].sum(min_count=1)
+        leaders[field] = totals[totals.gt(0)].nlargest(2)
+    return leaders
+
+
 def opportunity_share(player, team_box, field):
     """Pooled share across the same games, withheld when denominator coverage is missing."""
     if player.empty:

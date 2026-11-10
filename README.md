@@ -11,3 +11,5 @@ The public entry point is `public_app.py`. It provides the matchup desk, team lo
 The first visitor after a cold start may have to wait for the public data feeds to populate. Community Cloud hibernates idle apps and treats local storage as replaceable. This deployment uses local storage for feed caches. [Hibernation](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app#app-hibernation) · [Storage behavior](https://docs.streamlit.io/develop/concepts/connections/connecting-to-data)
 
 For a local preview, run `python -m streamlit run public_app.py`.
+
+For routine releases, edit and test the shared source in the Windows workspace, then publish the code-only export to the app's existing `streamlit-public` branch. Streamlit Cloud reads that branch directly. The mini PC is a separate local installation and can be updated independently if needed. [Cloud update behavior](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app#update-your-app)

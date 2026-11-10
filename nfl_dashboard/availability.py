@@ -7,15 +7,60 @@ from .game_logs import opportunity_share
 from .teams import team_code
 
 
+def injury_snapshot(state, season, week, kickoff, now):
+    """Return a report only when its identity and timing support the view."""
+    report = state["payload"]
+    if not report or (report["season"], report["week"]) != (season, week):
+        return None, "Not checked for this season/week. A matching official report is unavailable."
+    fetched = pd.to_datetime(state["last_success"], utc=True, errors="coerce")
+    source = pd.to_datetime(report.get("report_date"), utc=True, errors="coerce")
+    if pd.isna(kickoff):
+        return None, "Injury timing could not be verified because kickoff is unknown."
+    if kickoff <= now:
+        captured = pd.to_datetime(report.get("captured_at"), utc=True, errors="coerce")
+        if pd.isna(captured) or captured >= kickoff or (pd.notna(source) and source >= kickoff):
+            return None, "No verified pregame snapshot. The cached report may include information after kickoff."
+        return report, "Pregame snapshot captured before kickoff."
+    if (state["error"] or pd.isna(fetched) or fetched > now or now - fetched > pd.Timedelta(hours=6)
+            or (pd.notna(source) and source > now)):
+        return None, "A fresh official report is unavailable. Check the NFL report for current availability."
+    return report, None
+
+
+def normalized_name(value):
+    return "".join(c for c in unicodedata.normalize("NFKD", value).casefold() if c.isalnum())
+
+
 def player_designation(report, season, week, team, name):
     if not report or (report["season"], report["week"]) != (season, week):
         return None
-
-    def normalized(value):
-        return "".join(c for c in unicodedata.normalize("NFKD", value).casefold() if c.isalnum())
-
-    matches = [row for row in report["rows"] if row["team"] == team and normalized(row["player"]) == normalized(name)]
+    target = normalized_name(name)
+    matches = [row for row in report["rows"] if row["team"] == team and normalized_name(row["player"]) == target]
     return matches[0]["designation"] if len(matches) == 1 else None
+
+
+def key_availability(report, players, team_box, team):
+    """Find designated players with an observable offensive role."""
+    roles = {"QB": ("attempts", .50), "RB": ("carries", .25),
+             "WR": ("targets", .18), "TE": ("targets", .18)}
+    team_players = players[players.team.eq(team)]
+    latest = team_players.drop_duplicates("player_id")
+    names = latest.player_display_name.dropna().map(normalized_name).value_counts()
+    results = []
+    for row in latest.itertuples():
+        name = row.player_display_name
+        if pd.isna(name) or names.get(normalized_name(name)) != 1:
+            continue
+        designation = player_designation(report, report["season"], report["week"], team, name)
+        if (designation or "").casefold() not in {"out", "doubtful", "questionable"}:
+            continue
+        field, threshold = roles[row.position_group]
+        recent = team_players[team_players.player_id.eq(row.player_id)].head(3)
+        share = opportunity_share(recent, team_box, field)
+        if len(recent) >= 2 and share is not None and share >= threshold:
+            results.append((name, row.position_group, designation, field, share, len(recent)))
+    severity = {"out": 0, "doubtful": 1, "questionable": 2}
+    return sorted(results, key=lambda row: (row[1] != "QB", severity[row[2].casefold()], -row[4]))
 
 
 def workload_watch(report, archive, players, sides, team_box, teams, season, week):

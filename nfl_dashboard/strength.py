@@ -72,8 +72,8 @@ def disagreement(row):
     if pd.isna(gap) or abs(gap) < 25:
         return None
     if gap > 0:
-        return "Consistency looks stronger than EPA outcomes. Check explosive plays and game situations before calling this unit weak."
-    return "EPA outcomes look stronger than consistency. A smaller number of valuable plays may be helping the average."
+        return "Success rate stronger than EPA"
+    return "EPA stronger than success rate"
 
 
 def matchup_summary(stats, offense, defense, kind):
@@ -89,8 +89,11 @@ def matchup_summary(stats, offense, defense, kind):
     cautions = []
     if min(o.games, d.games) < 4:
         cautions.append("Small sample")
-    if disagreement(o) or disagreement(d):
-        cautions.append("EPA / consistency disagree")
+    if complete:
+        for team, row in [(offense, o), (defense, d)]:
+            note = disagreement(row)
+            if note:
+                cautions.append(f"{team}: {note}")
     return {"offense": offense, "defense": defense, "type": kind, "off": o, "def": d,
             "gap": advantage, "headline": wording if complete else "Incomplete league comparison",
             "complete": complete, "cautions": cautions}
