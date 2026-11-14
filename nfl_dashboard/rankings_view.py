@@ -5,7 +5,7 @@ import streamlit as st
 
 from .analysis import aggregate, recent_membership
 from .logs_view import team_log_panel
-from .research_view import recent_panel
+from .research_view import form_change, recent_panel
 from .strength import disagreement, strengths
 from .teams import TEAMS
 from .tendencies import opportunity
@@ -43,8 +43,11 @@ def league_table(stats, recent, plays, unit, kind, window, adjusted_available):
                 table.Games.ge(4) & (len(group) == len(TEAMS)) & adjusted_available)
         recent_group = recent[recent.unit.eq(unit) & recent.type.eq(kind)].set_index("team")
         table["Recent games"] = table.team.map(recent_group.games)
-        recent_change = (table.team.map(recent_group.epa) - table[columns["epa"]]) * (-1 if allowed else 1)
+        recent_epa = table.team.map(recent_group.epa)
+        recent_change = (recent_epa - table[columns["epa"]]) * (-1 if allowed else 1)
         table["Recent Δ EPA (↑ better)"] = recent_change.where(table["Recent games"].eq(3))
+        table["Trend"] = [form_change(baseline, last, unit, games)[0] if pd.notna(baseline) else "No season sample"
+                          for baseline, last, games in zip(table[columns["epa"]], recent_epa, table["Recent games"])]
         if not plays.empty:
             field = "defteam" if allowed else "posteam"
             for code, sample in plays.groupby(field):
@@ -85,7 +88,7 @@ def league_rankings_table(stats, recent, plays, schedule, cutoff, basis, adjuste
     epa_col, success_col = f"EPA/play{suffix}", f"Success %{suffix}"
     default = [epa_col, "EPA vs avg.", "Games"]
     if window == "Season":
-        default = ["Rank", *default, "Recent Δ EPA (↑ better)"]
+        default = ["Rank", epa_col, "Trend", "Recent Δ EPA (↑ better)", "EPA vs avg.", "Games"]
     available = [col for col in table if col != "Team" and table[col].notna().any()]
     order = "Rank" if "Rank" in available else epa_col if epa_col in available else "Team"
     controls = st.columns([2, 2, 2])
@@ -104,7 +107,7 @@ def league_rankings_table(stats, recent, plays, schedule, cutoff, basis, adjuste
         table = table[table.Team.isin(matches)]
     columns = (["Rank"] if "Rank" in shown else []) + ["Team"] + [c for c in shown if c != "Rank"]
     configs = {column: st.column_config.NumberColumn(format="%.3f" if "EPA" in column else "%.1f")
-               for column in shown if column not in {"Rank", "Adjusted rank", "Plays", "Games", "Recent games"}}
+               for column in shown if column not in {"Rank", "Adjusted rank", "Plays", "Games", "Recent games", "Trend"}}
     configs["Team"] = st.column_config.TextColumn(width="medium")
     configs["EPA vs avg."] = st.column_config.NumberColumn(
         format="%+.3f", help="Difference from the play-weighted league mean, oriented so positive favors the unit.")

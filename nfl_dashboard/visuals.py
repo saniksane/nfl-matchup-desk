@@ -139,9 +139,11 @@ def injury_cards(rows):
         player = escape(row["player"])
         detail = " · ".join(part for part in [row["position"], row["injury"]] if part)
         practice = row["practice"] or "Unspecified"
+        workload = row.get("workload")
+        context = f'<div class="desk-detail">{escape(workload)}</div>' if workload else ""
         cards.append(f'<section class="desk-card"><span class="desk-chip {tone}">{escape(status)}</span>'
                      f'<h3>{player}</h3><div class="desk-detail">{escape(detail)}</div>'
-                     f'<div class="desk-detail">Practice: {escape(practice)}</div></section>')
+                     f'<div class="desk-detail">Practice: {escape(practice)}</div>{context}</section>')
     st.html('<div class="injury-grid">' + "".join(cards) + "</div>")
 
 

@@ -51,7 +51,7 @@ def opportunity_summary(plays, teams):
 
 
 def form_change(season, recent, unit, games):
-    if pd.isna(recent) or games < 3:
+    if pd.isna(recent) or pd.isna(games) or games < 3:
         return "Fewer than 3 covered games", None
     delta = (recent - season) * (-1 if unit == "defense" else 1)
     rounded = round(delta, 2)
@@ -84,14 +84,15 @@ def recent_panel(form, teams, complete, season_stats, ranks_complete=True):
                 cards.append(f'<section class="desk-form-row"><strong>{label}</strong>{rank}'
                              f'<br>{direction}{shown}<br><span class="desk-detail">{sample}{small}</span></section>')
                 rows.append({"Team": team, "Unit": label, "Season EPA/play": r.epa,
-                             "Recent EPA/play": r.epa_recent, "Recent games": r.games_recent, "Recent plays": r.plays_recent})
+                             "Recent EPA/play": r.epa_recent, "Trend": direction, "Recent Δ EPA (↑ better)": change,
+                             "Recent games": r.games_recent, "Recent plays": r.plays_recent})
             if cards:
                 st.html('<div class="desk-form">' + "".join(cards) + "</div>")
             else:
                 st.caption("No covered season sample.")
     st.caption("Season ranks use raw EPA. Positive change favors the unit, including lower EPA allowed on defense. "
                "“About the same” means the change rounds to 0.00 EPA/play. Recent games are part of the season sample.")
-    with st.expander("Raw season and recent values"):
+    with st.expander("Raw season and recent values", expanded=True):
         format_epa = st.column_config.NumberColumn(format="%+.3f")
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch",
                      column_config={"Season EPA/play": format_epa, "Recent EPA/play": format_epa})

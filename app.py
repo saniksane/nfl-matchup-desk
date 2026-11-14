@@ -9,7 +9,7 @@ from nfl_dashboard.analysis import (
     TORONTO, aggregate, current_week, eligible_plays, football_season,
     prepare_schedule, rest_days, week_cutoff,
 )
-from nfl_dashboard.availability import injury_snapshot, key_availability, workload_watch
+from nfl_dashboard.availability import injury_snapshot, key_availability, normalized_name, workload_watch
 from nfl_dashboard.feeds import FeedService, fetch_injuries, fetch_injury_history, fetch_pbp, fetch_schedule, fetch_weekly
 from nfl_dashboard.game_logs import offensive_player_lines, schedule_sides, team_box_scores
 from nfl_dashboard.logs_view import coverage, opportunity_earners, player_view, team_log_panel
@@ -19,7 +19,7 @@ from nfl_dashboard.teams import TEAMS
 from nfl_dashboard.strength import strengths, diagnostics, matchup_summary
 from nfl_dashboard.tendencies import efficiency_context, recent_comparison
 from nfl_dashboard.rankings_view import rankings_view
-from nfl_dashboard.research_view import matchup_insights, opportunity_summary, recent_panel, utilization_panel
+from nfl_dashboard.research_view import form_change, matchup_insights, opportunity_summary, recent_panel, utilization_panel
 from nfl_dashboard.visuals import injury_cards, install_styles, matchup_cards, sorted_injuries, unit_context
 
 ROOT = Path(__file__).resolve().parent
@@ -64,7 +64,7 @@ def weekly_player_lines(records, sides):
     return offensive_player_lines(records, sides)
 
 
-def metrics_table(stats, offense, defense, show_ranks=True, show_adjusted=False):
+def metrics_table(stats, offense, defense, show_ranks=True, show_adjusted=False, recent=None):
     rows = []
     for kind in ["pass", "rush"]:
         for team, unit in [(offense, "offense"), (defense, "defense")]:
@@ -76,12 +76,22 @@ def metrics_table(stats, offense, defense, show_ranks=True, show_adjusted=False)
             row = {"Team / unit": f"{team} {kind} {unit}", "EPA/play": round(r.epa, 3),
                    "Success %": round(100 * r.success_rate, 1), "Yards/play": round(r.yards, 2),
                    "Plays": int(r.plays), "Games": int(r.games)}
+            if recent is not None:
+                sample = recent[recent.team.eq(team) & recent.unit.eq(unit) & recent.type.eq(kind)]
+                last = sample.iloc[0] if not sample.empty else None
+                trend, change = form_change(r.epa, last.epa if last is not None else None,
+                                            unit, last.games if last is not None else 0)
+                row.update({"Trend": trend, "Recent Δ EPA (↑ better)": change})
             if show_ranks and stats[stats.unit.eq(unit) & stats.type.eq(kind)].team.nunique() == 32:
                 row.update({"EPA rank": int(r.epa_rank), "Success rank": int(r.success_rank)})
                 if show_adjusted and r.games >= 4:
                     row.update({"Adjusted rank": int(r.adjusted_rank), "Adjusted effect (↑ better)": round(r.adjusted_effect, 3)})
             rows.append(row)
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    table = pd.DataFrame(rows)
+    if "Trend" in table:
+        front = ["Team / unit", "EPA/play", "Trend", "Recent Δ EPA (↑ better)"]
+        table = table[front + [column for column in table if column not in front]]
+    st.dataframe(table, hide_index=True, width="stretch")
 
 
 def injury_panel(state, report, timing_note, teams, load_players, load_team_box):
@@ -96,36 +106,42 @@ def injury_panel(state, report, timing_note, teams, load_players, load_team_box)
     st.caption(f"Week {report['week']} report · Source date: {source_date} · Fetched {local_time(captured_at)}")
     if timing_note:
         st.caption(timing_note)
-    st.markdown("#### Key availability")
-    concerns = [r for r in report["rows"] if r["team"] in teams
-                and r["designation"].casefold() in {"out", "doubtful", "questionable"}]
-    if concerns:
+    designations = {"out", "doubtful", "questionable"}
+    workload = {}
+    if any(r["team"] in teams and r["designation"].casefold() in designations for r in report["rows"]):
         player_state, players = load_players()
         team_state, box = load_team_box()
         coverage(player_state, "Weekly player stats")
         coverage(team_state, "Weekly team stats")
-        key_rows = [(team, *row) for team in teams for row in key_availability(report, players, box, team)]
-        for team, name, position, designation, field, share, games in key_rows:
-            metric = "pass attempts" if field == "attempts" else field
-            st.write(f"**{name} · {team} {position}** · {designation} · {share:.0%} of team {metric} "
-                     f"over {games} recent games with a line")
-        if not key_rows:
-            st.caption("No designated offensive player met the usage and coverage requirements.")
-    else:
-        st.caption("No Out, Doubtful or Questionable designations in the team rows available.")
-    st.caption("QB pass attempts, RB carries and WR/TE targets identify established roles in covered games. "
-               "See the full report for other positions and practice updates.")
+        for team in teams:
+            workload[team] = {
+                normalized_name(name): f"{share:.0%} of team {'pass attempts' if field == 'attempts' else field} · {games} recent games with a line"
+                for name, _, _, field, share, games in key_availability(report, players, box, team)
+            }
     for team in teams:
         st.markdown(f"**{TEAMS[team]}**")
         if team not in report["covered_teams"]:
             st.info(f"{team}: not checked; no recognizable team table in the report.")
             continue
         rows = sorted_injuries(r for r in report["rows"] if r["team"] == team)
-        if rows:
-            with st.expander(f"Full report · {team} · {len(rows)} players"):
-                injury_cards(rows)
-        else:
+        if not rows:
             st.info(f"{team}: no player rows found. Verify the source report.")
+            continue
+        concerns = []
+        other = []
+        for row in rows:
+            if row["designation"].casefold() in designations:
+                context = workload.get(team, {}).get(normalized_name(row["player"]))
+                concerns.append({**row, "workload": context})
+            else:
+                other.append(row)
+        if concerns:
+            injury_cards(concerns)
+        else:
+            st.caption("No Out, Doubtful or Questionable designations in the available report.")
+        if other:
+            with st.expander(f"Other reported players · {team} · {len(other)}", expanded=not concerns):
+                injury_cards(other)
 
 
 def odds_panel(store, events, game):
@@ -424,17 +440,18 @@ def detail_panel(stats, recent, game, complete, has_coverage_fields):
             unit_context(stats, game.home_team, complete)
         st.caption("Explosive gains are 20+ yards on a dropback or 10+ on a designed run. Competitive plays "
                    "use 20–80% pre-play win probability outside the last two minutes of each half.")
-    with st.expander("Detailed statistics & recent form"):
+    with st.expander("Detailed statistics & recent form", expanded=True):
         season_tab, recent_tab = st.tabs(["Season baseline", "Last 3 completed games"])
         for tab, frame in [(season_tab, stats), (recent_tab, recent)]:
             with tab:
                 st.caption("Lower raw EPA and success allowed are better on defense. Adjusted effect is a fitted "
                            "unit contribution relative to the model baseline, in EPA/play. Higher adjusted effect "
-                           "is better on both sides. Recent results have no league ranks.")
+                           "is better on both sides. Trend compares three covered games with the season baseline.")
                 for off, deff in [(game.away_team, game.home_team), (game.home_team, game.away_team)]:
                     st.markdown(f"**{off} offense → {deff} defense**")
                     metrics_table(frame, off, deff, show_ranks=complete and frame is stats,
-                                  show_adjusted=frame is stats and has_coverage_fields)
+                                  show_adjusted=frame is stats and has_coverage_fields,
+                                  recent=recent if frame is stats else None)
                 selected = frame[frame.team.isin([game.away_team, game.home_team])]
                 if not selected.empty and selected.games.min() < 4:
                     st.warning("Small sample: fewer than four games in at least one category.")
