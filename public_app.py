@@ -1,4 +1,4 @@
-"""Streamlit entry point for the read-only shared dashboard."""
+"""Start the read-only Matchup Desk, with pregame injury reports and EPA trends."""
 
 from app import main
 
