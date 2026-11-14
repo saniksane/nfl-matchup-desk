@@ -2,6 +2,8 @@
 
 The public entry point is `public_app.py`. It provides the matchup desk, team logs, rankings, player research, and injury reports. Feed data refreshes automatically when due. This entry point uses its own feed cache and leaves out saved notes, manual sportsbook prices, odds credentials, and manual refresh controls.
 
+The Injuries tab shows every official Out, Doubtful, and Questionable designation for the selected matchup. Season EPA tables show the direction of change from the season baseline to the last three covered team games.
+
 ## Deploy on Streamlit Community Cloud
 
 1. Put the code-only export in a GitHub repository. A private repository keeps the source private even if the app is shared publicly.
@@ -12,4 +14,4 @@ The first visitor after a cold start may have to wait for the public data feeds 
 
 For a local preview, run `python -m streamlit run public_app.py`.
 
-For routine releases, edit and test the shared source in the Windows workspace, then publish the code-only export to the app's existing `streamlit-public` branch. Streamlit Cloud reads that branch directly. The mini PC is a separate local installation and can be updated independently if needed. [Cloud update behavior](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app#update-your-app)
+The hosted app at [nflbet.streamlit.app](https://nflbet.streamlit.app/) runs `public_app.py` from `streamlit-public`. Publish and test routine updates on that branch. [Cloud update behavior](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app#update-your-app)
